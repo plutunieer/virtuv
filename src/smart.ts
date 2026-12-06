@@ -3,7 +3,9 @@
 // Nur geänderte Anforderungen werden neu geprüft; bestandene mit unverändertem Text übernimmt die Prüfung.
 import { execFile } from "node:child_process";
 import { tmpdir } from "node:os";
+import { anbieter } from "./anbieter.ts";
 import { claudeBefehl, claudeUmgebung } from "./claude.ts";
+import { grokPruefer } from "./grok.ts";
 import type { SmartPruefung, UrsInhalt } from "./schema.ts";
 import { UrsFehler } from "./store.ts";
 
@@ -90,7 +92,8 @@ export async function pruefeSmart(inhalt: UrsInhalt, vorher?: { inhalt: UrsInhal
     "Liefere für jede Anforderung unter „Zu prüfen“ ein Ergebnis.",
   ].join("\n");
   if (aufgabe.length > MAX_ZEICHEN) throw new UrsFehler(`URS zu lang für die SMART-Prüfung (höchstens ${MAX_ZEICHEN} Zeichen) — kürzer fassen (U48).`);
-  const roh = await pruefer(ANWEISUNG, aufgabe, SCHEMA);
+  // Ohne Test-Prüfer und mit Anbieter Grok: Grok. Sonst der bisherige Claude-Prüfer (oder der eingesetzte Test-Prüfer).
+  const roh = await (pruefer === claudePruefer && anbieter() === "grok" ? grokPruefer : pruefer)(ANWEISUNG, aufgabe, SCHEMA);
   const liste = (roh as { ergebnisse?: unknown })?.ergebnisse;
   if (!Array.isArray(liste)) throw new UrsFehler("SMART-Prüfung nicht möglich: Antwort des Prüfers unlesbar");
   const ids = new Set(offen.map((a) => a.id));

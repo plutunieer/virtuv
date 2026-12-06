@@ -7,7 +7,9 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import pty, { type IPty } from "node-pty";
 import type { WebSocket } from "ws";
+import { anbieter } from "./anbieter.ts";
 import { claudeBefehl, claudeUmgebung } from "./claude.ts";
+import { grokArgumente, grokBefehl, grokMcpBlock, grokUmgebung, merkeGrokMcp } from "./grok.ts";
 import { randomUUID } from "node:crypto";
 import { freigabeBestaetigt, ohneOrdner } from "./store.ts";
 import { MAX_WOERTER_ANFORDERUNG } from "./schema.ts";
@@ -95,13 +97,43 @@ const OHNE_ORDNER_ANWEISUNG = [
   "Lege hier keine Projektdateien an. Nach der Freigabe wählt der Nutzer oben „Ordner wählen“ — erst dann wird gebaut, dort.",
 ].join(" ");
 
+export function werkbankAnweisung(phase: Phase = "planen", ohneProjektordner = false): string {
+  return phase === "bauen" ? BAU_ANWEISUNG : ohneProjektordner ? `${WERKBANK_ANWEISUNG} ${OHNE_ORDNER_ANWEISUNG}` : WERKBANK_ANWEISUNG;
+}
+
 export function werkbankArgumente(phase: Phase = "planen", ohneProjektordner = false): string[] {
   return [
     "--settings", JSON.stringify({ theme: "light", permissions: { allow: ["mcp__urs-werkbank"], deny: ["Edit(**/.urs/**)", "Edit(~/.urs-app/**)"] } }),
     "--mcp-config", JSON.stringify({ mcpServers: { "urs-werkbank": { command: process.execPath, args: mcpArgumente(), env: mcpUmgebung() } } }),
-    "--append-system-prompt", phase === "bauen" ? BAU_ANWEISUNG : ohneProjektordner ? `${WERKBANK_ANWEISUNG} ${OHNE_ORDNER_ANWEISUNG}` : WERKBANK_ANWEISUNG,
+    "--append-system-prompt", werkbankAnweisung(phase, ohneProjektordner),
   ];
 }
+
+const terminalExtra = (): Record<string, string> => ({
+  URS_APP_KEIN_BROWSER: "1", URS_APP_IN_WERKBANK: "1", TERM: "xterm-256color", COLORTERM: "truecolor",
+  ...mcpUmgebung(),
+});
+
+/** Argumente des Werkbank-Prozesses. Bei Claude genau werkbankArgumente — Grok nur, wenn der Anbieter Grok ist. */
+export function terminalArgumente(phase: Phase, ohneProjektordner: boolean, gespraech: string[]): { art: "claude" | "grok"; args: string[] } {
+  if (anbieter() === "grok") return { art: "grok", args: [...grokArgumente(werkbankAnweisung(phase, ohneProjektordner)), ...gespraech] };
+  return { art: "claude", args: [...werkbankArgumente(phase, ohneProjektordner), ...gespraech] };
+}
+
+/** Umgebung des Werkbank-Prozesses. Der App-Schlüssel fehlt in beiden Fällen. */
+export function terminalUmgebung(): { art: "claude" | "grok"; env: Record<string, string> } {
+  const extra = terminalExtra();
+  if (anbieter() === "grok") return { art: "grok", env: grokUmgebung(extra) };
+  return { art: "claude", env: claudeUmgebung(extra) };
+}
+
+export function terminalStart(phase: Phase, ohneProjektordner: boolean, gespraech: string[]) {
+  const args = terminalArgumente(phase, ohneProjektordner, gespraech);
+  const umg = terminalUmgebung();
+  return { befehl: args.art === "grok" ? grokBefehl() : claudeBefehl(), args: args.args, env: umg.env };
+}
+
+const agentWort = () => anbieter() === "grok" ? "Grok" : "Claude";
 const LEERLAUF_MS = 30 * 60_000;
 
 type Sitzung = {
@@ -187,26 +219,24 @@ function starte(id: string, pfad: string, zuschauer = new Set<WebSocket>(), weit
   sitzungen.set(id, s);
   if (!existsSync(pfad)) { ausgabe(s, `\x1b[1m[Ordner gibt es nicht mehr: ${pfad}]\x1b[0m\r\n`); return s; }
   try {
-    // Planen oder Bauen (siehe werkbankArgumente); helles Farbschema, weil weiße Schrift für den Nutzer nicht lesbar ist.
-    s.pty = pty.spawn(claudeBefehl(), [...werkbankArgumente(phase, ohneOrdner(pfad)), ...gespraech], {
+    // Planen oder Bauen. Claude: werkbankArgumente, unverändert. Grok: nur wenn der Anbieter Grok ist.
+    if (anbieter() === "grok") merkeGrokMcp(pfad, grokMcpBlock());
+    const start = terminalStart(phase, ohneOrdner(pfad), gespraech);
+    s.pty = pty.spawn(start.befehl, start.args, {
       name: "xterm-256color", cols: groessen.get(id)?.cols ?? 100, rows: groessen.get(id)?.rows ?? 30, cwd: pfad,
       // URS_APP_KEIN_BROWSER: urs_submit öffnet keinen zusätzlichen Tab — die Werkbank zeigt die URS selbst.
-      // URS_APP_IN_WERKBANK: urs_submit ersetzt den Webserver nie (sonst beendet Claude sein eigenes Terminal).
-      env: claudeUmgebung({
-        URS_APP_KEIN_BROWSER: "1", URS_APP_IN_WERKBANK: "1", TERM: "xterm-256color", COLORTERM: "truecolor",
-        // Damit die URS-Werkzeuge den richtigen Server erreichen (die Mac-App kann einen anderen Port nehmen).
-        ...mcpUmgebung(),
-        // Den App-Schlüssel bekommt Claude bewusst NICHT — sonst könnte es beim Bauen per curl selbst „freigeben“.
-      }),
+      // URS_APP_IN_WERKBANK: urs_submit ersetzt den Webserver nie (sonst beendet der Agent sein eigenes Terminal).
+      // Den App-Schlüssel bekommt der Agent bewusst NICHT — sonst könnte er beim Bauen per curl selbst „freigeben“.
+      env: start.env,
     });
   } catch (e) {
-    ausgabe(s, `\x1b[1m[Claude startet nicht: ${(e as Error).message}]\x1b[0m\r\n`);
+    ausgabe(s, `\x1b[1m[${agentWort()} startet nicht: ${(e as Error).message}]\x1b[0m\r\n`);
     return s;
   }
   s.laeuft = true;
-  if (rueckfall) ausgabe(s, "\x1b[1m[Das bisherige Gespräch ließ sich nicht fortsetzen — Claude startet neu]\x1b[0m\r\n");
+  if (rueckfall) ausgabe(s, `\x1b[1m[Das bisherige Gespräch ließ sich nicht fortsetzen — ${agentWort()} startet neu]\x1b[0m\r\n`);
   // Frisch gestartet und schon freigegeben (z. B. App neu geöffnet): Hinweis statt selbst loszulegen.
-  else if (phase === "bauen" && !weiter) ausgabe(s, "\x1b[1m[Freigegeben — schreib z. B. „bau jetzt“, dann setzt Claude den freigegebenen Ablauf um]\x1b[0m\r\n");
+  else if (phase === "bauen" && !weiter) ausgabe(s, `\x1b[1m[Freigegeben — schreib z. B. „bau jetzt“, dann setzt ${agentWort()} den freigegebenen Ablauf um]\x1b[0m\r\n`);
   // Umgezogen in den gewählten Ordner (U79): ist der Plan schon freigegeben, geht es gleich ans Bauen (U78).
   if (umgezogen) {
     ausgabe(s, `\x1b[1m[Plan liegt jetzt in ${pfad} — das Gespräch geht weiter]\x1b[0m\r\n`);
@@ -227,7 +257,7 @@ function starte(id: string, pfad: string, zuschauer = new Set<WebSocket>(), weit
       return;
     }
     s.laeuft = false;
-    ausgabe(s, "\r\n\x1b[1m[Claude beendet — Knopf „Neu starten“]\x1b[0m\r\n");
+    ausgabe(s, `\r\n\x1b[1m[${agentWort()} beendet — Knopf „Neu starten“]\x1b[0m\r\n`);
     sende(s, { typ: "status", laeuft: false });
   });
   return s;
@@ -367,7 +397,7 @@ function phaseAbgleichenSitzung(id: string, pfad: string) {
     // (die zählt nur 20 s nach der letzten Taste — sonst könnte eine falsch erkannte Eingabe den Wechsel ewig aufhalten).
     const tippt = s.eingabeOffen && Date.now() - s.letzteEingabe < 20_000;
     if (Date.now() - s.letzteAusgabe < 2500 || wartetAufAntwort(s.puffer) || tippt) { s.wechsel = setTimeout(pruefen, 1000); return; }
-    const hinweis = ziel === "bauen" ? "Freigegeben — Claude wechselt ins BAUEN, das Gespräch bleibt" : "Neue Version — Claude wechselt ins PLANEN, das Gespräch bleibt";
+    const hinweis = ziel === "bauen" ? `Freigegeben — ${agentWort()} wechselt ins BAUEN, das Gespräch bleibt` : `Neue Version — ${agentWort()} wechselt ins PLANEN, das Gespräch bleibt`;
     ausgabe(s, `\r\n\x1b[1m[${hinweis}]\x1b[0m\r\n`);
     const zuschauer = s.zuschauer, altPty = s.pty;
     // Erst neu starten, wenn der alte Prozess sein Gespräch fertig gespeichert hat (Notgrenze 3 s).

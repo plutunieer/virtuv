@@ -1,6 +1,8 @@
 // Web-App: liefert die Oberfläche aus, nimmt Kommentare/Änderungen/Freigabe an, meldet neue Versionen live.
 // Nur auf 127.0.0.1 erreichbar.
 import { timingSafeEqual } from "node:crypto";
+import { AGENT_KOPF, agentAnfrage, neuerAgentSchluessel, schluesselGleich, schreibeAgentHinweis } from "./agent.ts";
+import { anbieter, anbieterFest, setzeAnbieter } from "./anbieter.ts";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
@@ -11,7 +13,7 @@ import { z, ZodError } from "zod";
 import { MAX_BILD, legeBildAb } from "./bilder.ts";
 import { buildKennung } from "./build.ts";
 import { beispielHtml, blockFrage, gespraechBeenden, ladeBeispiele, ladeChats, merkeFrage, vorschlagEntscheiden } from "./chat.ts";
-import { pruefeEinrichtungGepuffert } from "./einrichtung.ts";
+import { pruefeEinrichtungGepuffert, verwerfeEinrichtungPuffer } from "./einrichtung.ts";
 import {
   GUELTIGER_CHAT, anzahlTerminals, beendeTerminal, chatSchliessen, beendeTerminals, hinweisAnChats, phaseAbgleichen,
   schreibeInTerminal, hatChats, terminalLaeuft, umziehenTerminal, umzugAbgebrochen, umzugFertig, verbindeTerminal,
@@ -46,8 +48,11 @@ function gewaehlterPfad(roh: string) {
  * schluessel: gesetzt (Mac-App) → jede /api-Anfrage und jede Live-Verbindung braucht ihn (Cookie urs_schluessel
  * oder Kopfzeile x-urs-schluessel). Hält andere Programme auf dem Mac fern; im Browser-Betrieb ohne Schlüssel.
  */
-export function starteServer(port = PORT, opt: { macApp?: boolean; schluessel?: string } = {}) {
+export function starteServer(port = PORT, opt: { macApp?: boolean; schluessel?: string; agentSchluessel?: string } = {}) {
   const build = buildKennung();
+  // Eigener Schlüssel je Start, nur für /api/agent. Nie der Schlüssel der Oberfläche — der bleibt beim Freigeben.
+  const agentSchluessel = opt.agentSchluessel ?? neuerAgentSchluessel();
+  schreibeAgentHinweis(port, agentSchluessel);
   const erlaubt = new Set([`127.0.0.1:${port}`, `localhost:${port}`]);
   const zuschauer = new Map<string, Set<WebSocket>>();
   const umzugLaeuft = new Set<string>(); // Plan-ids und Zielordner, die gerade umziehen (U79) — kein zweiter Umzug gleichzeitig
@@ -104,6 +109,27 @@ export function starteServer(port = PORT, opt: { macApp?: boolean; schluessel?: 
     try {
       const url = new URL(req.url ?? "/", `http://${req.headers.host}`);
       const teile = url.pathname.split("/").filter(Boolean);
+      // Externe Agenten (curl, Grok-Chat) senden kein Origin. Eigener Schlüssel, nur localhost, kein Freigeben.
+      if (teile[0] === "api" && teile[1] === "agent") {
+        if (!erlaubt.has(req.headers.host ?? "")) return json(res, 403, { fehler: "Nicht erlaubt" });
+        if (teile[2] === "verbindung" && req.method === "GET") {
+          // Im Browser-Betrieb ohne Oberflächenschlüssel den Agenten-Schlüssel nicht über HTTP herausgeben.
+          // Ohne Oberflächenschlüssel den Agenten-Schlüssel nicht über HTTP herausgeben (200, damit die Seite keinen Fehler loggt).
+          if (!opt.schluessel) return json(res, 200, { base: `http://127.0.0.1:${port}`, header: AGENT_KOPF, key: null });
+          if (!schluesselOk(req)) return json(res, 403, { fehler: "Nicht erlaubt" });
+          return json(res, 200, { base: `http://127.0.0.1:${port}`, header: AGENT_KOPF, key: agentSchluessel });
+        }
+        const kopf = req.headers[AGENT_KOPF];
+        const gegeben = typeof kopf === "string" ? kopf : "";
+        if (!schluesselGleich(gegeben, agentSchluessel)) return json(res, 403, { fehler: "Nicht erlaubt" });
+        if (req.method !== "GET" && !(req.headers["content-type"] ?? "").startsWith("application/json")) {
+          return json(res, 415, { fehler: "Nur JSON" });
+        }
+        const daten = await agentAnfrage(req.method ?? "GET", teile.slice(2), url.searchParams, req.method === "GET" ? undefined : await koerper(req));
+        if (daten === null) return json(res, 404, { fehler: "Unbekannt" });
+        if (req.method === "POST" && teile[2] === "plan" && daten && typeof daten === "object" && "id" in daten) melde(String((daten as { id: string }).id));
+        return json(res, 200, daten);
+      }
       // Ohne Origin erlaubt: nur Lesen, der Hinweis „neue Version“ (ping) und das Beenden eines alten Servers.
       const ohneOrigin = req.method === "GET" || url.pathname === "/api/beenden" || teile[3] === "ping";
       if (!herkunftOk(req, !ohneOrigin)) return json(res, 403, { fehler: "Nicht erlaubt" });
@@ -129,6 +155,14 @@ export function starteServer(port = PORT, opt: { macApp?: boolean; schluessel?: 
         if (teile[1] === "projekte") return json(res, 200, alleProjekte());
         if (teile[1] === "ordner" && req.method === "GET") return json(res, 200, alleOrdner());
         if (teile[1] === "einrichtung" && req.method === "GET") return json(res, 200, await pruefeEinrichtungGepuffert());
+        if (teile[1] === "anbieter" && req.method === "GET") return json(res, 200, { anbieter: anbieter() });
+        if (teile[1] === "anbieter" && req.method === "PUT") {
+          if (anbieterFest()) throw new UrsFehler("Der Anbieter ist über die Umgebung festgelegt.");
+          const b = z.object({ anbieter: z.enum(["claude", "grok"]) }).parse(await koerper(req));
+          setzeAnbieter(b.anbieter);
+          verwerfeEinrichtungPuffer();
+          return json(res, 200, { anbieter: anbieter() });
+        }
         if (teile[1] === "uebersicht" && req.method === "GET") {
           // Für linke Leiste und Kacheln: je Projekt Stand, offene Fragen, die ersten Blöcke, läuft Claude?
           return json(res, 200, alleOrdner().map((o) => {
@@ -356,8 +390,13 @@ export function starteServer(port = PORT, opt: { macApp?: boolean; schluessel?: 
 if (!(globalThis as { ursAppGebuendelt?: boolean }).ursAppGebuendelt && process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   process.on("exit", beendeTerminals);
   for (const sig of ["SIGINT", "SIGTERM"] as const) process.on(sig, () => process.exit(0));
-  starteServer().then(
-    () => console.log(`URS-App läuft: http://127.0.0.1:${PORT} · Werkbank: http://127.0.0.1:${PORT}/w`),
+  const agentSchluessel = neuerAgentSchluessel();
+  starteServer(PORT, { agentSchluessel }).then(
+    () => {
+      console.log(`URS-App läuft: http://127.0.0.1:${PORT} · Werkbank: http://127.0.0.1:${PORT}/w`);
+      console.log(`Agent-Schnittstelle: http://127.0.0.1:${PORT}/api/agent`);
+      console.log(`Agent-Schlüssel (Kopfzeile ${AGENT_KOPF}): ${agentSchluessel}`);
+    },
     (e) => { console.error(e.code === "EADDRINUSE" ? `Port ${PORT} ist schon belegt.` : e); process.exit(1); },
   );
 }

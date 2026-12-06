@@ -102,10 +102,15 @@ describe("claudeBefehl", () => {
   });
 
   it("überspringt eine nicht ausführbare claude-Datei", () => {
-    mitFake("bin", 0o644, (datei) => expect(claudeBefehl()).not.toBe(datei));
+    mitFake("bin", 0o644, (datei) => {
+      // Kein anderes claude auf dem Rechner: Fehler, nicht diese Datei. Sonst ein anderer Pfad.
+      try { expect(claudeBefehl()).not.toBe(datei); } catch (e) { expect((e as Error).message).toMatch(/nicht gefunden/); }
+    });
   });
 
   it("nimmt nie ein claude aus node_modules", () => {
-    mitFake("node_modules/.bin", 0o755, (datei) => expect(claudeBefehl()).not.toBe(datei));
+    mitFake("node_modules/.bin", 0o755, (datei) => {
+      try { expect(claudeBefehl()).not.toBe(datei); } catch (e) { expect((e as Error).message).toMatch(/nicht gefunden/); }
+    });
   });
 });
