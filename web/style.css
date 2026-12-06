@@ -214,4 +214,10 @@ aside{flex:none;max-width:none}
 .karte .smart.ungeprueft{color:#8a5b12}
 .karte .smart-grund{font-weight:400;color:#4a5a74}
 /* Sprache der Oberfläche (U58) */
-.shell-kopf .sprache{font:inherit;font-size:12.5px;padding:3px 6px;border:1px solid var(--rand);border-radius:6px;background:#fff;color:#132038}
+.shell-kopf .sprache,.shell-kopf .anbieter{font:inherit;font-size:12.5px;padding:3px 6px;border:1px solid var(--rand);border-radius:6px;background:#fff;color:#132038}
+.shell-kopf .agent{position:relative}
+.shell-kopf .agent summary{cursor:pointer;font-size:12.5px;list-style:none}
+.shell-kopf .agent summary::-webkit-details-marker{display:none}
+.agent-kasten{position:absolute;right:0;top:28px;z-index:30;width:340px;background:#fff;border:1px solid var(--rand);border-radius:10px;padding:10px 12px;box-shadow:0 8px 28px #13203826;font-size:12.5px;line-height:1.45;font-weight:400}
+.agent-kasten code{display:block;margin:6px 0;word-break:break-all;background:#eef1f5;border-radius:5px;padding:4px 6px;font-size:12px}
+.agent-kasten button{margin-top:4px}

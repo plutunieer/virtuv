@@ -3,7 +3,7 @@
 // Der Ordner wird erst zum Bauen gewählt (U78), der Plan zieht dann mit (U79). Projekte stehen in den Kacheln.
 import { useCallback, useEffect, useRef, useState } from "react";
 import { umschalten, useAnsicht } from "./ansicht.ts";
-import { api, type Einrichtung, type Uebersicht } from "./api.ts";
+import { api, type AnbieterName, type Einrichtung, type Uebersicht } from "./api.ts";
 import { Griff } from "./Griff.tsx";
 import { TerminalFeld, Werkbank, chatUid } from "./Werkbank.tsx";
 import { SPRACHEN, aktuelleSprache, spracheSetzen, tx, useSprache, useT, type Sprache } from "./sprache.ts";
@@ -42,19 +42,41 @@ function ladeLayout(): Layout {
 export function Shell() {
   const t = useT();
   const [einrichtung, setEinrichtung] = useState<Einrichtung | null>(null);
-  const pruefen = useCallback(() => { setEinrichtung(null); api.einrichtung().then(setEinrichtung, () => setEinrichtung({ claude: false, angemeldet: false, abo: false, hinweis: tx("Server antwortet nicht.", "Server not responding.") })); }, []);
+  const [anbieter, setAnbieter] = useState<AnbieterName>("claude");
+  const pruefen = useCallback(() => {
+    setEinrichtung(null);
+    api.anbieter().then((a) => setAnbieter(a.anbieter), () => {});
+    api.einrichtung().then(setEinrichtung, () => setEinrichtung({ claude: false, angemeldet: false, abo: false, hinweis: tx("Server antwortet nicht.", "Server not responding.") }));
+  }, []);
   useEffect(pruefen, [pruefen]);
+  const wechsel = (n: AnbieterName) => { api.anbieterSetzen(n).then(pruefen, pruefen); };
   if (!einrichtung) return <div className="leerseite">{t("Prüfe Claude Code …", "Checking Claude Code …")}</div>;
+  if (einrichtung.anbieter === "grok") {
+    if (!einrichtung.grok?.bereit) return <GrokSeite e={einrichtung} anbieter={anbieter} wechsel={wechsel} nochmal={pruefen} />;
+    return <Arbeitsflaeche anbieter={anbieter} wechsel={wechsel} />;
+  }
   // Ohne Abo (z. B. mit API-Schlüssel angemeldet) nicht starten: das würde extra kosten.
-  if (!einrichtung.claude || !einrichtung.angemeldet || !einrichtung.abo) return <EinrichtungsSeite e={einrichtung} nochmal={pruefen} />;
-  return <Arbeitsflaeche />;
+  if (!einrichtung.claude || !einrichtung.angemeldet || !einrichtung.abo) {
+    return <EinrichtungsSeite e={einrichtung} anbieter={anbieter} wechsel={wechsel} nochmal={pruefen} />;
+  }
+  return <Arbeitsflaeche anbieter={anbieter} wechsel={wechsel} />;
 }
 
-function EinrichtungsSeite({ e, nochmal }: { e: Einrichtung; nochmal: () => void }) {
+function AnbieterWahl({ wert, wechsel }: { wert: AnbieterName; wechsel: (n: AnbieterName) => void }) {
+  const t = useT();
+  return <select className="anbieter" aria-label={t("Agent", "Agent")} title={t("Gilt für den nächsten Chat", "Applies to the next chat")} value={wert}
+    onChange={(e) => wechsel(e.target.value as AnbieterName)}>
+    <option value="claude">Claude Code</option>
+    <option value="grok">Grok</option>
+  </select>;
+}
+
+function EinrichtungsSeite({ e, anbieter, wechsel, nochmal }: { e: Einrichtung; anbieter: AnbieterName; wechsel: (n: AnbieterName) => void; nochmal: () => void }) {
   const t = useT();
   const befehl = "curl -fsSL https://claude.ai/install.sh | bash";
   return <div className="leerseite einrichtung">
     <h1>{t("Fast fertig", "Almost done")}</h1>
+    <p><AnbieterWahl wert={anbieter} wechsel={wechsel} /></p>
     <p>{t("Virtuv plant deine App mit ", "Virtuv plans your app with ")}<b>Claude Code</b>{t(" und deinem eigenen Claude-Abo.", " and your own Claude subscription.")} {e.hinweis}</p>
     <ol>
       <li className={e.claude ? "erledigt" : ""}><b>{t("Claude Code installieren", "Install Claude Code")}</b>{e.claude ? " ✓" : <>
@@ -71,7 +93,52 @@ function EinrichtungsSeite({ e, nochmal }: { e: Einrichtung; nochmal: () => void
   </div>;
 }
 
-function Arbeitsflaeche() {
+function GrokSeite({ e, anbieter, wechsel, nochmal }: { e: Einrichtung; anbieter: AnbieterName; wechsel: (n: AnbieterName) => void; nochmal: () => void }) {
+  const t = useT();
+  const befehl = "curl -fsSL https://x.ai/cli/unified/install.sh | bash";
+  const g = e.grok;
+  return <div className="leerseite einrichtung">
+    <h1>{t("Fast fertig", "Almost done")}</h1>
+    <p>{t("Virtuv kann die Werkbank mit ", "Virtuv can run the workbench with ")}<b>Grok</b>{t(" statt Claude Code betreiben. ", " instead of Claude Code. ")}{g?.hinweis ?? e.hinweis}</p>
+    <p><AnbieterWahl wert={anbieter} wechsel={wechsel} /></p>
+    <ol>
+      <li className={g?.installiert ? "erledigt" : ""}><b>{t("Grok CLI installieren", "Install the Grok CLI")}</b>{g?.installiert ? " ✓" : <>
+        <div>{t("Programm „Terminal“ öffnen, diese Zeile einfügen, Enter:", "Open the “Terminal” app, paste this line, press Enter:")}</div>
+        <div className="zeile"><code>{befehl}</code><button onClick={() => navigator.clipboard?.writeText(befehl)}>{t("Kopieren", "Copy")}</button></div>
+      </>}</li>
+      <li className={g?.schluessel ? "erledigt" : ""}><b>XAI_API_KEY</b>{g?.schluessel ? " ✓" : <>
+        <div>{t("Für die unabhängige Prüfung, wenn du nicht mit grok angemeldet bist: Schlüssel von console.x.ai als ", "For the independent review, if you are not signed in with grok: set a key from console.x.ai as ")}<code>XAI_API_KEY</code>.</div>
+      </>}</li>
+    </ol>
+    <div className="zeile"><button className="haupt" onClick={nochmal}>{t("Erneut prüfen", "Check again")}</button>
+      <a href="https://docs.grok.com/build/overview" target="_blank" rel="noreferrer">{t("Hilfe zur Installation", "Installation help")}</a></div>
+  </div>;
+}
+
+function AgentHinweis() {
+  const t = useT();
+  const [text, setText] = useState("");
+  const laden = () => {
+    api.agentVerbindung().then(
+      (v) => setText(v.key ?? ""),
+      () => setText(""),
+    );
+  };
+  return <details className="agent" onToggle={(e) => { if ((e.currentTarget as HTMLDetailsElement).open) laden(); }}>
+    <summary title={t("Schnittstelle für einen externen Agenten", "Interface for an external agent")}>{t("Agent", "Agent")}</summary>
+    <div className="agent-kasten">
+      <div>{t("Ein Agent auf diesem Mac schickt den Plan und liest Kommentare. Freigeben kann er nicht. Gebaut wird erst nach deinem Klick auf Freigeben.",
+        "An agent on this Mac can send the plan and read comments. It cannot approve. Building stays blocked until you click Approve.")}</div>
+      <div>{t("Kopfzeile", "Header")} <code>x-urs-agent</code></div>
+      {text
+        ? <><code>{text}</code><button onClick={() => navigator.clipboard?.writeText(text)}>{t("Schlüssel kopieren", "Copy key")}</button></>
+        : <div>{t("Der Schlüssel steht im Terminal, in dem Virtuv gestartet wurde, und in ~/.urs-app/agent.json.",
+          "The key is printed in the terminal that started Virtuv, and in ~/.urs-app/agent.json.")}</div>}
+    </div>
+  </details>;
+}
+
+function Arbeitsflaeche({ anbieter, wechsel }: { anbieter: AnbieterName; wechsel: (n: AnbieterName) => void }) {
   const t = useT();
   const sprache = useSprache();
   const [layout, setLayoutRoh] = useState<Layout>(ladeLayout);
@@ -306,6 +373,8 @@ function Arbeitsflaeche() {
       <span className="meta">{layout.chats.length} Chat{layout.chats.length === 1 ? "" : "s"} · {t("neuer Chat: Strg+T / ⌘T", "new chat: Ctrl+T / ⌘T")}</span>
       <span className="sp" />
       {/* Sprache der Oberfläche (U58) — startet auf Englisch (U57). */}
+      <AnbieterWahl wert={anbieter} wechsel={wechsel} />
+      <AgentHinweis />
       <select className="sprache" aria-label={t("Sprache", "Language")} title={t("Sprache", "Language")} value={sprache}
         onChange={(e) => spracheSetzen(e.target.value as Sprache)}>
         {SPRACHEN.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}

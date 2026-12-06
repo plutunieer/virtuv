@@ -4,7 +4,12 @@ export type { Nachricht };
 export type Chats = { chats: Record<string, Nachricht[]>; beispiele: Beispiel[] };
 export type Ordner = { id: string; pfad: string; name: string; version: number | null; status: string | null; ohneOrdner: boolean };
 export type Uebersicht = Ordner & { fragen: number; anzahl: number; bloecke: string[]; laeuft: boolean };
-export type Einrichtung = { claude: boolean; angemeldet: boolean; abo: boolean; hinweis: string };
+export type AnbieterName = "claude" | "grok";
+export type Einrichtung = {
+  claude: boolean; angemeldet: boolean; abo: boolean; hinweis: string;
+  anbieter?: AnbieterName;
+  grok?: { installiert: boolean; schluessel: boolean; bereit: boolean; hinweis: string };
+};
 
 export type Daten = {
   id: string;
@@ -32,6 +37,10 @@ export const api = {
   ordner: () => anfrage<Ordner[]>("/api/ordner"),
   uebersicht: () => anfrage<Uebersicht[]>("/api/uebersicht"),
   einrichtung: () => anfrage<Einrichtung>("/api/einrichtung"),
+  anbieter: () => anfrage<{ anbieter: AnbieterName }>("/api/anbieter"),
+  anbieterSetzen: (anbieter: AnbieterName) =>
+    anfrage<{ anbieter: AnbieterName }>("/api/anbieter", { method: "PUT", body: JSON.stringify({ anbieter }) }),
+  agentVerbindung: () => anfrage<{ base: string; header: string; key: string | null }>("/api/agent/verbindung"),
   entfernen: (id: string) => anfrage<{ ok: boolean }>("/api/entfernen", { method: "POST", body: JSON.stringify({ id }) }),
   oeffnen: (pfad: string) => anfrage<{ id: string }>("/api/oeffnen", { method: "POST", body: JSON.stringify({ pfad }) }),
   neuerEntwurf: () => anfrage<{ id: string }>("/api/neuer-entwurf", { method: "POST", body: "{}" }),
